@@ -42,6 +42,7 @@
       use climate_module
       use hru_module, only : hru, ihru, albday, ipl, pet_day, vpd, ep_max
       use plant_module
+      use time_module
       
       implicit none
       
@@ -184,9 +185,31 @@
 
            !! potential ET: reference crop alfalfa at 40 cm height
            rv = 114. / (w%windsp * (170./1000.)**0.2)
-           rc = 49. / (1.4 - 0.4 * co2y(time%yrs) / 330.)
+           !! stomatal conductance CO2 response for reference crop
+           select case (bsn_cc%gs_LAI_method)
+             case (0, 2)
+               !! SWAT-default / SWAT-LAI-part: linear gs, no LAI term in reference PET
+               !! (case 2's LAI-CO2 response applies only to target-crop laimax, see pl_leaf_gro.f90)
+               rc = 49. / (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref)
+             case (1)
+               rc = 49. * (1.0 + bsn_prm%gs_b * &
+                    (co2_current() / bsn_prm%co2_ref - 1.0))
+             case (3)
+               !! SWAT-LAI: linear gs + LAI-CO2 in reference PET (was case 2)
+               rc = 49. / (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref) / &
+                    ((1.0 - 0.37) + 0.37 * co2_current() / bsn_prm%co2_ref)
+             case (4)
+               !! SWAT-gs-LAI: nonlinear MH gs + LAI-CO2 in reference PET (was case 3)
+               rc = 49. * (1.0 + bsn_prm%gs_b * &
+                    (co2_current() / bsn_prm%co2_ref - 1.0)) / &
+                    ((1.0 - 0.37) + 0.37 * co2_current() / bsn_prm%co2_ref)
+           end select
            pet_day = (dlt * rn_pet + gma * rho * vpd / rv) / (xl * (dlt + gma * (1. + rc / rv)))
            pet_day = Max(0., pet_day)
+           if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
+             write (*,*) "DIAG et_pot before pet_co: gs_LAI_method=", bsn_cc%gs_LAI_method, &
+               " rc=", rc, " pet_day=", pet_day
+           end if
  
         !! maximum plant ET
           igrocom = 0
@@ -248,7 +271,17 @@
           
             !! calculate canopy resistance
             rc = 1. / (gsi_adj + 0.01)           !single leaf resistance
-            rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) * (1.4 - 0.4 * co2y(time%yrs) / 330.))
+            !! stomatal conductance CO2 response for plant canopy
+            select case (bsn_cc%gs_LAI_method)
+              case (0, 2, 3)
+                !! SWAT-default / SWAT-LAI-part / SWAT-LAI: linear gs (Easterling 1992)
+                rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) * &
+                     (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref))
+              case (1, 4)
+                !! SWAT-gs / SWAT-gs-LAI: nonlinear MH gs (Li et al. 2019)
+                rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) / &
+                     (1.0 + bsn_prm%gs_b * (co2_current() / bsn_prm%co2_ref - 1.0)))
+            end select
 
             !! calculate maximum plant ET
             ep_max = (dlt * rn + gma * rho * vpd / rv) / (xl * (dlt + gma * (1. + rc / rv)))
@@ -276,8 +309,18 @@
         pet_day = wst(iwst)%weat%pet
   
       end select
-       
+
+      if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
+        write (*,*) "DIAG et_pot pet_co scaling: pet_co=", hru(j)%hyd%pet_co, &
+          " pet_day(before scaling)=", pet_day
+      end if
+
       pet_day = hru(j)%hyd%pet_co * pet_day
+
+      if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
+        write (*,*) "DIAG et_pot after pet_co: gs_LAI_method=", bsn_cc%gs_LAI_method, &
+          " rc=", rc, " pet_day=", pet_day
+      end if
 
       return
       end subroutine et_pot

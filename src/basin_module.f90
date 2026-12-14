@@ -70,7 +70,15 @@
                                  !! 2 = Use epic tillage method to use if cswat = 2
                                  !! 3 = Use Kemanian tillage method to use if cswat = 2
                                  !! 4 = Use dndc tillage method to use if cswat = 2
-
+        integer :: gs_LAI_method = 0 !! plant CO2 response method (stomatal + structural)
+                                     !!   0 = SWAT-default: linear gs, no LAI-CO2
+                                     !!   1 = SWAT-gs: nonlinear MH gs (Li et al. 2019), no LAI-CO2
+                                     !!   2 = SWAT-LAI-part: linear gs; LAI-CO2 affects only target-crop
+                                     !!       laimax (pl_leaf_gro.f90), not the reference PET (et_pot.f90)
+                                     !!   3 = SWAT-LAI: linear gs + LAI-CO2 (Wen et al. 2024), affects both
+                                     !!       reference PET and target-crop laimax
+                                     !!   4 = SWAT-gs-LAI: nonlinear MH gs + LAI-CO2 (Wen et al. 2024),
+                                     !!       affects both reference PET and target-crop laimax
       end type basin_control_codes
       type (basin_control_codes) :: bsn_cc
 
@@ -127,6 +135,8 @@
                                     !!  overland flow erosion
         real :: ch_d50 = 0.         !! median particle diameter of main channel (mm)
         real :: co2 = 400.          !! co2 concentration at start of simulation (ppm)
+        real :: co2_ref = 330.      !! ppm  |reference CO2 for stomatal conductance adjustment
+        real :: gs_b = 0.663        !! none |shape parameter for nonlinear gs-CO2 (Li et al. 2019)
         integer :: day_lag_mx = 0   !! max days to lag hydrographs for hru, ru and channels
                                     !!  non-draining soils
         integer :: igen = 5         !!  random generator code: 

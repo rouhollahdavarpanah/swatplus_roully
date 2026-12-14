@@ -1,0 +1,686 @@
+diff --git a/src/basin_module.f90 b/src/basin_module.f90
+index f4a11e3..6f66355 100644
+--- a/src/basin_module.f90
++++ b/src/basin_module.f90
+@@ -70,7 +70,15 @@
+                                  !! 2 = Use epic tillage method to use if cswat = 2
+                                  !! 3 = Use Kemanian tillage method to use if cswat = 2
+                                  !! 4 = Use dndc tillage method to use if cswat = 2
+-
++        integer :: gs_LAI_method = 0 !! plant CO2 response method (stomatal + structural)
++                                     !!   0 = SWAT-default: linear gs, no LAI-CO2
++                                     !!   1 = SWAT-gs: nonlinear MH gs (Li et al. 2019), no LAI-CO2
++                                     !!   2 = SWAT-LAI-part: linear gs; LAI-CO2 affects only target-crop
++                                     !!       laimax (pl_leaf_gro.f90), not the reference PET (et_pot.f90)
++                                     !!   3 = SWAT-LAI: linear gs + LAI-CO2 (Wen et al. 2024), affects both
++                                     !!       reference PET and target-crop laimax
++                                     !!   4 = SWAT-gs-LAI: nonlinear MH gs + LAI-CO2 (Wen et al. 2024),
++                                     !!       affects both reference PET and target-crop laimax
+       end type basin_control_codes
+       type (basin_control_codes) :: bsn_cc
+ 
+@@ -127,6 +135,8 @@
+                                     !!  overland flow erosion
+         real :: ch_d50 = 0.         !! median particle diameter of main channel (mm)
+         real :: co2 = 400.          !! co2 concentration at start of simulation (ppm)
++        real :: co2_ref = 330.      !! ppm  |reference CO2 for stomatal conductance adjustment
++        real :: gs_b = 0.663        !! none |shape parameter for nonlinear gs-CO2 (Li et al. 2019)
+         integer :: day_lag_mx = 0   !! max days to lag hydrographs for hru, ru and channels
+                                     !!  non-draining soils
+         integer :: igen = 5         !!  random generator code: 
+diff --git a/src/climate_module.f90 b/src/climate_module.f90
+index a86d69e..d560671 100644
+--- a/src/climate_module.f90
++++ b/src/climate_module.f90
+@@ -20,6 +20,16 @@
+       real, dimension (:), allocatable :: rnd9                  !none          |random number between 0.0 and 1.0
+       integer :: rndseed_cond = 748932582   ! random number seed for dtbl conditional
+       real, dimension(:), allocatable :: co2y
++      real, dimension(:), allocatable :: co2_daily
++      integer, dimension(:), allocatable :: co2_yr_in
++      integer, dimension(:), allocatable :: co2_mo_in
++      integer, dimension(:), allocatable :: co2_dy_in
++      real, dimension(:), allocatable :: co2_val_in
++      integer, dimension(:), allocatable :: co2_yr_orig
++      integer :: co2_nrec = 0
++      integer :: co2_interp = 1
++      integer :: co2_data_res = 2
++      integer :: co2_use_res = 1
+ 
+       type weather_generator_db      
+         real :: lat =  0.0                          !! degrees      |latitude of weather station used to compile data
+@@ -256,5 +266,73 @@
+       character(len=50), dimension(:), allocatable :: wnd_n
+       character(len=50), dimension(:), allocatable :: atmo_n
+       character(len=50), dimension(:), allocatable :: petm_n
+-          
+-      end module climate_module
+\ No newline at end of file
++
++      contains
++
++      logical function co2_is_leap_year(yr) result(is_leap)
++          implicit none
++          integer, intent(in) :: yr
++          is_leap = .false.
++          if (mod(yr,4) == 0) then
++              if (mod(yr,100) == 0) then
++                  if (mod(yr,400) == 0) is_leap = .true.
++              else
++                  is_leap = .true.
++              end if
++          end if
++      end function co2_is_leap_year
++
++      integer function co2_days_in_year(yr) result(ndays)
++          implicit none
++          integer, intent(in) :: yr
++          if (co2_is_leap_year(yr)) then
++              ndays = 366
++          else
++              ndays = 365
++          end if
++      end function co2_days_in_year
++
++      integer function co2_day_offset(yr_start, yr_target) result(offset)
++          !! leap-aware day-of-series offset for day 1 of yr_target,
++          !! relative to day 1 of yr_start (offset = 1 when yr_target == yr_start)
++          implicit none
++          integer, intent(in) :: yr_start, yr_target
++          integer :: y
++          offset = 1
++          if (yr_target > yr_start) then
++              do y = yr_start, yr_target - 1
++                  offset = offset + co2_days_in_year(y)
++              end do
++          else if (yr_target < yr_start) then
++              do y = yr_target, yr_start - 1
++                  offset = offset - co2_days_in_year(y)
++              end do
++          end if
++      end function co2_day_offset
++
++      function co2_current() result(c)
++          use time_module
++          implicit none
++          real :: c
++          integer :: iday
++          integer :: iyr
++          if (allocated(co2_daily)) then
++              !! use daily array if available - leap-aware index:
++              !! sum actual calendar days for completed years, then
++              !! add current day-of-year
++              iday = 0
++              do iyr = 1, time%yrs - 1
++                  iday = iday + co2_days_in_year(time%yrc_start + iyr - 1)
++              end do
++              iday = iday + time%day
++              iday = max(1, min(iday, size(co2_daily)))
++              c = co2_daily(iday)
++          else if (allocated(co2y)) then
++              !! fall back to annual array
++              c = co2y(time%yrs)
++          else
++              !! last resort default
++              c = 400.
++          end if
++      end function co2_current
++      end module climate_module
+diff --git a/src/co2_dyn_read.f90 b/src/co2_dyn_read.f90
+new file mode 100644
+index 0000000..32f3f3f
+--- /dev/null
++++ b/src/co2_dyn_read.f90
+@@ -0,0 +1,178 @@
++subroutine co2_dyn_read
++
++      use climate_module
++      use basin_module
++      use time_module
++
++      implicit none
++
++      character(len=200) :: line = ""
++      integer :: eof = 0
++      integer :: iyr = 0
++      integer :: imo = 0
++      integer :: idy = 0
++      integer :: iday = 0
++      integer :: iday_yr = 0
++      integer :: irec = 0
++      integer :: co2_ndays = 0
++      real :: co2val = 0.
++      logical :: i_exist = .false.
++      integer :: pass = 0
++
++      !! check if co2.cli exists
++      inquire(file="co2.cli", exist=i_exist)
++
++      !! if not found - fall back to original reader
++      if (.not. i_exist) then
++        call co2_read
++        return
++      end if
++
++      !! ─────────────────────────────────────────
++      !! PASS 1 — read keywords and count records
++      !! ─────────────────────────────────────────
++
++      co2_data_res = 2    ! defaults
++      co2_use_res  = 1
++      co2_interp   = 1
++      co2_nrec     = 0
++
++      open(108, file="co2.cli", status="old", action="read")
++
++      do
++        read(108, '(a)', iostat=eof) line
++        if (eof < 0) exit
++
++        line = adjustl(trim(line))
++
++        !! skip empty lines
++        if (len_trim(line) == 0) cycle
++
++        !! skip comment lines
++        if (line(1:1) == '!') cycle
++
++        !! read keywords
++        if (line(1:8) == 'data_res') then
++          read(line(9:), *) co2_data_res
++        else if (line(1:7) == 'use_res') then
++          read(line(8:), *) co2_use_res
++        else if (line(1:6) == 'interp') then
++          read(line(7:), *) co2_interp
++        else if (line(1:4) == 'year') then
++          !! data starts after this line — count records
++          do
++            read(108, *, iostat=eof) line
++            if (eof < 0) exit
++            co2_nrec = co2_nrec + 1
++          end do
++          exit
++        end if
++
++      end do
++
++      close(108)
++
++      !! ─────────────────────────────────────────
++      !! PASS 2 — allocate and read data
++      !! ─────────────────────────────────────────
++
++      allocate(co2_yr_in(co2_nrec))
++      allocate(co2_mo_in(co2_nrec))
++      allocate(co2_dy_in(co2_nrec))
++      allocate(co2_val_in(co2_nrec))
++      allocate(co2_yr_orig(co2_nrec))
++      
++      co2_yr_in = 0
++      co2_mo_in = 1
++      co2_dy_in = 1
++      co2_val_in = 0.
++      co2_yr_orig = 0
++
++      open(108, file="co2.cli", status="old", action="read")
++
++      !! skip to data section
++      do
++        read(108, '(a)', iostat=eof) line
++        if (eof < 0) exit
++        line = adjustl(trim(line))
++        if (line(1:4) == 'year') exit
++      end do
++
++      !! read data records
++      do irec = 1, co2_nrec
++        select case (co2_data_res)
++          case (3)   ! annual: year  co2
++            read(108, *, iostat=eof) iyr, co2val
++            imo = 7
++            idy = 1
++          case (2)   ! monthly: year  month  co2
++            read(108, *, iostat=eof) iyr, imo, co2val
++            idy = 15
++          case (1)   ! daily: year  month  day  co2
++            read(108, *, iostat=eof) iyr, imo, idy, co2val
++        end select
++        if (eof < 0) exit
++        co2_yr_in(irec)  = iyr
++        co2_mo_in(irec)  = imo
++        co2_dy_in(irec)  = idy
++        co2_val_in(irec) = co2val
++        co2_yr_orig(irec) = iyr
++      end do
++
++      close(108)
++
++      !! ─────────────────────────────────────────
++      !! PASS 3 — build co2_daily array
++      !! ─────────────────────────────────────────
++
++      co2_ndays = 0
++      do iyr = 1, time%nbyr
++        co2_ndays = co2_ndays + co2_days_in_year(time%yrc_start + iyr - 1)
++      end do
++      allocate(co2_daily(co2_ndays), source=0.)
++
++      call co2_interpolate(co2_ndays)
++
++      !! ─────────────────────────────────────────
++      !! PASS 4 — fill co2y for backward compat
++      !! ─────────────────────────────────────────
++
++      allocate(co2y(time%nbyr), source=0.)
++      iday = 0
++      do iyr = 1, time%nbyr
++        co2y(iyr) = co2_daily(iday + 183)
++        iday = iday + co2_days_in_year(time%yrc_start + iyr - 1)
++      end do
++
++      !! ─────────────────────────────────────────
++      !! PASS 5 — write co2.out (always daily)
++      !! ─────────────────────────────────────────
++
++      open(2222, file="co2.out")
++      write(2222,*) "    YR    MO    DY    CO2(ppm)"
++      iday = 0
++      do iyr = 1, time%nbyr
++        do iday_yr = 1, co2_days_in_year(time%yrc_start + iyr - 1)
++          iday = iday + 1
++          if (iday <= co2_ndays) then
++            !! convert day-of-year to month/day using real calendar (leap-aware)
++            if (co2_is_leap_year(time%yrc_start + iyr - 1)) then
++              do imo = 1, 12
++                if (iday_yr <= ndays_leap(imo + 1)) exit
++              end do
++              idy = iday_yr - ndays_leap(imo)
++            else
++              do imo = 1, 12
++                if (iday_yr <= ndays_noleap(imo + 1)) exit
++              end do
++              idy = iday_yr - ndays_noleap(imo)
++            end if
++            write(2222,*) time%yrc_start + iyr - 1, &
++                        imo, idy, co2_daily(iday)
++          end if
++        end do
++      end do
++      close(2222)
++
++      return
++      end subroutine co2_dyn_read
+\ No newline at end of file
+diff --git a/src/co2_interpolate.f90 b/src/co2_interpolate.f90
+new file mode 100644
+index 0000000..04fe050
+--- /dev/null
++++ b/src/co2_interpolate.f90
+@@ -0,0 +1,200 @@
++subroutine co2_interpolate(co2_ndays)
++      use climate_module
++      use time_module
++      implicit none
++      integer, intent(in) :: co2_ndays
++      integer :: iday = 0
++      integer :: irec = 0
++      integer :: day1 = 0
++      integer :: day2 = 0
++      integer :: iyr = 0
++      integer :: imo = 0
++      integer :: idy = 0
++      integer :: yr_start = 0
++      integer :: yr_end = 0
++      integer :: mo_start = 0
++      integer :: mo_end = 0
++      real :: co2_1 = 0.
++      real :: co2_2 = 0.
++      real :: frac = 0.
++      real :: co2_sum = 0.
++      integer :: co2_count = 0
++      real, dimension(:), allocatable :: co2_temp
++
++      !! ─────────────────────────────────────────────────────
++      !! STEP 1 — build intermediate daily array from raw data
++      !! ─────────────────────────────────────────────────────
++
++      allocate(co2_temp(co2_ndays), source=0.)
++
++      !! case A — daily data: copy directly
++      if (co2_data_res == 1) then
++        do iday = 1, co2_ndays
++          if (iday <= co2_nrec) then
++            co2_temp(iday) = co2_val_in(iday)
++          else
++            co2_temp(iday) = co2_val_in(co2_nrec)
++          end if
++        end do
++
++      !! case B — annual: assign one value per year to all days
++      else if (co2_data_res == 3) then
++        do irec = 1, co2_nrec
++          co2_yr_in(irec) = co2_day_offset(time%yrc_start, co2_yr_in(irec))
++        end do
++        !! fill temp array — step function by year
++        do iday = 1, co2_ndays
++          if (iday <= co2_yr_in(1)) then
++            co2_temp(iday) = co2_val_in(1)
++          else if (iday >= co2_yr_in(co2_nrec)) then
++            co2_temp(iday) = co2_val_in(co2_nrec)
++          else
++            do irec = 1, co2_nrec - 1
++              day1 = co2_yr_in(irec)
++              day2 = co2_yr_in(irec + 1)
++              if (iday >= day1 .and. iday < day2) then
++                co2_temp(iday) = co2_val_in(irec)
++                exit
++              end if
++            end do
++          end if
++        end do
++
++      !! case B — annual: step function, one value per year
++      else if (co2_data_res == 3) then
++        !! assign each record to day 1 of its year
++        do irec = 1, co2_nrec
++          co2_yr_in(irec) = (co2_yr_in(irec) - time%yrc_start) * 365 + 1
++        end do
++        !! fill temp array as step function
++        do iday = 1, co2_ndays
++          if (iday <= co2_yr_in(1)) then
++            co2_temp(iday) = co2_val_in(1)
++          else if (iday >= co2_yr_in(co2_nrec)) then
++            co2_temp(iday) = co2_val_in(co2_nrec)
++          else
++            do irec = 1, co2_nrec - 1
++              day1 = co2_yr_in(irec)
++              day2 = co2_yr_in(irec + 1)
++              if (iday >= day1 .and. iday < day2) then
++                co2_temp(iday) = co2_val_in(irec)
++                exit
++              end if
++            end do
++          end if
++        end do
++
++      !! case C — monthly: step function, one value per month
++      else if (co2_data_res == 2) then
++        !! assign each record to day 1 of its month (leap-aware)
++        do irec = 1, co2_nrec
++          if (co2_is_leap_year(co2_yr_in(irec))) then
++            co2_yr_in(irec) = co2_day_offset(time%yrc_start, co2_yr_in(irec)) + &
++                              ndays_leap(co2_mo_in(irec))
++          else
++            co2_yr_in(irec) = co2_day_offset(time%yrc_start, co2_yr_in(irec)) + &
++                              ndays_noleap(co2_mo_in(irec))
++          end if
++        end do
++        !! fill temp array as step function
++        do iday = 1, co2_ndays
++          if (iday <= co2_yr_in(1)) then
++            co2_temp(iday) = co2_val_in(1)
++          else if (iday >= co2_yr_in(co2_nrec)) then
++            co2_temp(iday) = co2_val_in(co2_nrec)
++          else
++            do irec = 1, co2_nrec - 1
++              day1 = co2_yr_in(irec)
++              day2 = co2_yr_in(irec + 1)
++              if (iday >= day1 .and. iday < day2) then
++                co2_temp(iday) = co2_val_in(irec)
++                exit
++              end if
++            end do
++          end if
++        end do
++
++      end if
++
++      !! ─────────────────────────────────────────────────────
++      !! STEP 2 — apply use_res to fill co2_daily
++      !! ─────────────────────────────────────────────────────
++
++      !! use_res=1: daily — use temp directly
++      if (co2_use_res == 1) then
++        do iday = 1, co2_ndays
++          co2_daily(iday) = co2_temp(iday)
++        end do
++
++      !! use_res=2: monthly — average temp to monthly, apply same value all days
++      else if (co2_use_res == 2) then
++        do iyr = 1, time%nbyr
++          !! leap-aware offset to day 1 of this year (sum of prior years' actual day counts)
++          yr_start = 0
++          do irec = 1, iyr - 1
++            yr_start = yr_start + co2_days_in_year(time%yrc_start + irec - 1)
++          end do
++          do imo = 1, 12
++            !! real calendar month boundaries for this year (leap-aware)
++            if (co2_is_leap_year(time%yrc_start + iyr - 1)) then
++              day1 = yr_start + ndays_leap(imo) + 1
++              day2 = yr_start + ndays_leap(imo + 1)
++            else
++              day1 = yr_start + ndays_noleap(imo) + 1
++              day2 = yr_start + ndays_noleap(imo + 1)
++            end if
++            !! calculate average for this month
++            co2_sum   = 0.
++            co2_count = 0
++            do idy = day1, day2
++              if (idy <= co2_ndays) then
++                co2_sum   = co2_sum + co2_temp(idy)
++                co2_count = co2_count + 1
++              end if
++            end do
++            !! apply monthly average to all days in month
++            if (co2_count > 0) then
++              do idy = day1, day2
++                if (idy <= co2_ndays) then
++                  co2_daily(idy) = co2_sum / co2_count
++                end if
++              end do
++            end if
++          end do
++        end do
++
++      !! use_res=3: annual — average records per year, same value all days
++      else if (co2_use_res == 3) then
++        yr_start = 0
++        do iyr = 1, time%nbyr
++          !! find records belonging to this calendar year
++          !! use original year values stored before conversion
++          co2_sum   = 0.
++          co2_count = 0
++          do irec = 1, co2_nrec
++            if (co2_yr_orig(irec) == time%yrc_start + iyr - 1) then
++              co2_sum   = co2_sum + co2_val_in(irec)
++              co2_count = co2_count + 1
++            end if
++          end do
++
++          !! if no records found use mid-year value
++          if (co2_count == 0) then
++            co2_sum   = co2_temp(min(yr_start + 183, co2_ndays))
++            co2_count = 1
++          end if
++          !! apply to ALL days in year (leap-aware offsets)
++          do iday = yr_start + 1, min(yr_start + co2_days_in_year(time%yrc_start + iyr - 1), co2_ndays)
++            co2_daily(iday) = co2_sum / real(co2_count)
++          end do
++          yr_start = yr_start + co2_days_in_year(time%yrc_start + iyr - 1)
++
++        end do
++
++      end if
++
++      !! cleanup
++      deallocate(co2_temp)
++
++      return
++      end subroutine co2_interpolate
+\ No newline at end of file
+diff --git a/src/et_pot.f90 b/src/et_pot.f90
+index 2db0562..b69994d 100644
+--- a/src/et_pot.f90
++++ b/src/et_pot.f90
+@@ -42,6 +42,7 @@
+       use climate_module
+       use hru_module, only : hru, ihru, albday, ipl, pet_day, vpd, ep_max
+       use plant_module
++      use time_module
+       
+       implicit none
+       
+@@ -184,9 +185,31 @@
+ 
+            !! potential ET: reference crop alfalfa at 40 cm height
+            rv = 114. / (w%windsp * (170./1000.)**0.2)
+-           rc = 49. / (1.4 - 0.4 * co2y(time%yrs) / 330.)
++           !! stomatal conductance CO2 response for reference crop
++           select case (bsn_cc%gs_LAI_method)
++             case (0, 2)
++               !! SWAT-default / SWAT-LAI-part: linear gs, no LAI term in reference PET
++               !! (case 2's LAI-CO2 response applies only to target-crop laimax, see pl_leaf_gro.f90)
++               rc = 49. / (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref)
++             case (1)
++               rc = 49. * (1.0 + bsn_prm%gs_b * &
++                    (co2_current() / bsn_prm%co2_ref - 1.0))
++             case (3)
++               !! SWAT-LAI: linear gs + LAI-CO2 in reference PET (was case 2)
++               rc = 49. / (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref) / &
++                    ((1.0 - 0.37) + 0.37 * co2_current() / bsn_prm%co2_ref)
++             case (4)
++               !! SWAT-gs-LAI: nonlinear MH gs + LAI-CO2 in reference PET (was case 3)
++               rc = 49. * (1.0 + bsn_prm%gs_b * &
++                    (co2_current() / bsn_prm%co2_ref - 1.0)) / &
++                    ((1.0 - 0.37) + 0.37 * co2_current() / bsn_prm%co2_ref)
++           end select
+            pet_day = (dlt * rn_pet + gma * rho * vpd / rv) / (xl * (dlt + gma * (1. + rc / rv)))
+            pet_day = Max(0., pet_day)
++           if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
++             write (*,*) "DIAG et_pot before pet_co: gs_LAI_method=", bsn_cc%gs_LAI_method, &
++               " rc=", rc, " pet_day=", pet_day
++           end if
+  
+         !! maximum plant ET
+           igrocom = 0
+@@ -248,7 +271,17 @@
+           
+             !! calculate canopy resistance
+             rc = 1. / (gsi_adj + 0.01)           !single leaf resistance
+-            rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) * (1.4 - 0.4 * co2y(time%yrs) / 330.))
++            !! stomatal conductance CO2 response for plant canopy
++            select case (bsn_cc%gs_LAI_method)
++              case (0, 2, 3)
++                !! SWAT-default / SWAT-LAI-part / SWAT-LAI: linear gs (Easterling 1992)
++                rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) * &
++                     (1.4 - 0.4 * co2_current() / bsn_prm%co2_ref))
++              case (1, 4)
++                !! SWAT-gs / SWAT-gs-LAI: nonlinear MH gs (Li et al. 2019)
++                rc = rc / (0.5 * (pcom(j)%lai_sum + 0.01) / &
++                     (1.0 + bsn_prm%gs_b * (co2_current() / bsn_prm%co2_ref - 1.0)))
++            end select
+ 
+             !! calculate maximum plant ET
+             ep_max = (dlt * rn + gma * rho * vpd / rv) / (xl * (dlt + gma * (1. + rc / rv)))
+@@ -276,8 +309,18 @@
+         pet_day = wst(iwst)%weat%pet
+   
+       end select
+-       
++
++      if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
++        write (*,*) "DIAG et_pot pet_co scaling: pet_co=", hru(j)%hyd%pet_co, &
++          " pet_day(before scaling)=", pet_day
++      end if
++
+       pet_day = hru(j)%hyd%pet_co * pet_day
+ 
++      if (j == 1 .and. time%yrs == 1 .and. time%day == 1) then
++        write (*,*) "DIAG et_pot after pet_co: gs_LAI_method=", bsn_cc%gs_LAI_method, &
++          " rc=", rc, " pet_day=", pet_day
++      end if
++
+       return
+       end subroutine et_pot
+\ No newline at end of file
+diff --git a/src/pl_biomass_gro.f90 b/src/pl_biomass_gro.f90
+index bddf640..b08c8d6 100644
+--- a/src/pl_biomass_gro.f90
++++ b/src/pl_biomass_gro.f90
+@@ -41,8 +41,8 @@
+           !! calculate optimal biomass
+           !! adjust radiation-use efficiency for CO2
+           if (bsn_prm%co2 > 350.) then
+-            beadj = 100. * co2y(time%yrs) / (co2y(time%yrs) +        &
+-                Exp(plcp(idp)%ruc1 - co2y(time%yrs) * plcp(idp)%ruc2))
++            beadj = 100. * co2_current() / (co2_current() +        &
++                Exp(plcp(idp)%ruc1 - co2_current() * plcp(idp)%ruc2))
+           else
+             beadj = pldb(idp)%bio_e
+           end if
+diff --git a/src/pl_leaf_gro.f90 b/src/pl_leaf_gro.f90
+index d3df14f..29db72d 100644
+--- a/src/pl_leaf_gro.f90
++++ b/src/pl_leaf_gro.f90
+@@ -59,6 +59,7 @@
+ 
+       use plant_data_module
+       use basin_module
++      use climate_module
+       use hru_module, only : ihru, ipl
+       use plant_module
+       use carbon_module
+@@ -115,7 +116,17 @@
+               laimax = pcom(j)%plcur(ipl)%lai_pot * 10. ** lai_exp
+               laimax = Min (laimax, pcom(j)%plcur(ipl)%lai_pot)
+             else
+-              laimax = pcom(j)%plcur(ipl)%lai_pot
++              !! LAI-CO2 response (Wen et al. 2024)
++              select case (bsn_cc%gs_LAI_method)
++                case (0, 1)
++                  !! SWAT-default / SWAT-gs: no LAI-CO2 response
++                  laimax = pcom(j)%plcur(ipl)%lai_pot
++                case (2, 3, 4)
++                  !! SWAT-LAI-part / SWAT-LAI / SWAT-gs-LAI: LAI-CO2 response (Wen et al. 2024)
++                  laimax = pcom(j)%plcur(ipl)%lai_pot * &
++                           ((1.0 - pldb(idp)%q_lai) + &
++                           pldb(idp)%q_lai * co2_current() / bsn_prm%co2_ref)
++              end select
+             end if
+             
+             !! calculate new canopy height
+diff --git a/src/plant_data_module.f90 b/src/plant_data_module.f90
+index 96f0bee..3487ef0 100644
+--- a/src/plant_data_module.f90
++++ b/src/plant_data_module.f90
+@@ -83,6 +83,8 @@
+                                          !                     plants during monsoon season - pcom()%plcur()%iseason
+         real :: aeration = 0.2           !                  |aeration stress factor
+         real :: rsd_pctcov = 0.          !                  |residue factor for percent cover equation
++        real :: q_lai = 0.15             !none              |LAI-CO2 sensitivity (Wen et al. 2024)
++                                         !                  |0.15=C3 crops; 0.25=C4 crops; 0=no response
+         real :: rsd_covfac = 0.          !                  |residue factor for surface cover (C factor) equation
+         !character(len=45) :: desc = "unknown"
+         type (residue_partition_fracs) :: res_part_fracs
+diff --git a/src/proc_bsn.f90 b/src/proc_bsn.f90
+index de7a78e..1977a1c 100644
+--- a/src/proc_bsn.f90
++++ b/src/proc_bsn.f90
+@@ -6,7 +6,7 @@
+       implicit none
+       
+       external :: basin_print_codes_read, basin_prm_default, basin_read_cc, basin_read_objs, &
+-                  basin_read_prm, carbon_coef_read, co2_read, readcio_read, time_read
++                  basin_read_prm, carbon_coef_read, co2_dyn_read, readcio_read, time_read
+       
+ !!!  open file to print all output files that are written
+       call open_output_file(9000, "files_out.out")
+@@ -31,7 +31,7 @@
+       call basin_read_prm
+       call basin_prm_default
+       call basin_print_codes_read
+-      call co2_read
++      call co2_dyn_read
+       call carbon_coef_read
+    
+       return

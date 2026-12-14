@@ -1,0 +1,11 @@
+Check of stock behaviour (co2/tools/check_against_stock.sh), run 14 December 2026
+Compiler: GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0, CMake Release, -ffpe-trap and -fcheck removed for both builds
+Data: refdata/Ames_sub1 of SWAT+ 61.0.2.61, time.sim 1975 to 1990
+Stock: SWAT+ 61.0.2.61 unchanged
+This branch: gs_LAI_method 0, co2_ref 330, gs_b 0.663, q_lai 0 for all plants, no co2.cli
+
+files compared 39, numbers compared 22853, max abs difference 0.0
+
+Functional test (same build): Ames_sub1 with PET method 1 (Penman-Monteith), 2003 to 2020,
+co2_ref 375, q_lai 0.15, every example co2.cli (daily, monthly, annual, fixed) x gs_LAI_method 0 to 4:
+all 20 runs completed. For the daily file co2.out equals co2.cli on all 6575 days.

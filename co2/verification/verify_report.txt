@@ -1,0 +1,31 @@
+run 2_face_m4_cropspec_0550 shortened to 2003-2008 (output 2006-2008)
+run time: diag 336.9 s, rel 236.6 s, speed-up x1.4
+largest relative difference over all numeric columns: 0.000000 %
+RESULT: ACCEPTED (all < 0.01 %)
+
+file              column           max_abs      max_rel_%
+basin_wb_aa.txt   jday                      0     0.000000
+basin_wb_aa.txt   mon                       0     0.000000
+basin_wb_aa.txt   day                       0     0.000000
+basin_wb_aa.txt   yr                        0     0.000000
+basin_wb_aa.txt   unit                      0     0.000000
+basin_wb_aa.txt   gis_id                    0     0.000000
+basin_wb_aa.txt   precip                    0     0.000000
+basin_wb_aa.txt   snofall                   0     0.000000
+basin_wb_aa.txt   snomlt                    0     0.000000
+basin_wb_aa.txt   surq_gen                  0     0.000000
+basin_wb_aa.txt   latq                      0     0.000000
+basin_wb_aa.txt   wateryld                  0     0.000000
+basin_wb_aa.txt   perc                      0     0.000000
+basin_wb_aa.txt   et                        0     0.000000
+basin_wb_aa.txt   ecanopy                   0     0.000000
+basin_wb_aa.txt   eplant                    0     0.000000
+basin_wb_aa.txt   esoil                     0     0.000000
+basin_wb_aa.txt   surq_cont                 0     0.000000
+basin_wb_aa.txt   cn                        0     0.000000
+basin_wb_aa.txt   sw_init                   0     0.000000
+basin_wb_aa.txt   sw_final                  0     0.000000
+basin_wb_aa.txt   sw_ave                    0     0.000000
+basin_wb_aa.txt   sw_300                    0     0.000000
+basin_wb_aa.txt   sno_init                  0     0.000000
+basin_wb_aa.txt   sno_final                 0     0.000000

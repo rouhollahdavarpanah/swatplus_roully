@@ -1,0 +1,15 @@
+{
+  "title": "SWAT+ with dynamic CO2 input and CO2 response structures (modified SWAT+ revision 61.0.2.61)",
+  "upload_type": "software",
+  "description": "<p>Modified SWAT+ revision 61.0.2.61 with a dynamic daily, monthly or annual CO2 input (co2.cli), a configurable reference CO2, five structures for the stomatal and leaf area responses to elevated atmospheric CO2 concentration (gs_LAI_method 0 to 4) and a crop-specific LAI response parameter (q_lai). Includes the Windows executables used in the study, example CO2 input files with NOAA GML Mauna Loa data for 2003 to 2022, the plant parameter files and verification against stock SWAT+. Documentation: co2/README_CO2.md.</p>",
+  "creators": [
+    {"name": "Davarpanah, Rouhollah", "affiliation": "Warsaw University of Life Sciences (SGGW)", "orcid": "0000-0001-7932-3141"}
+  ],
+  "license": "LGPL-2.1",
+  "keywords": ["SWAT+", "elevated CO2", "stomatal conductance", "leaf area index", "evapotranspiration", "hydrological modelling"],
+  "related_identifiers": [
+    {"identifier": "https://github.com/swat-model/swatplus/tree/61.0.2.61", "relation": "isDerivedFrom", "resource_type": "software"},
+    {"identifier": "10.1111/1752-1688.12482", "relation": "references", "resource_type": "publication-article"}
+  ],
+  "version": "1.0"
+}

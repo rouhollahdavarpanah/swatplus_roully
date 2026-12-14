@@ -1,0 +1,2 @@
+* `check_against_stock.txt` – this branch with the stock settings reproduces stock SWAT+ 61.0.2.61 exactly (gfortran, Ames_sub1).
+* `verify_report.txt`, `verify_report.csv` – the release executable `swatplus_rel.exe` against the debug executable `swatplus_diag.exe` that produced the study results, on run 2_face_m4_cropspec_0550 shortened to 2003 to 2008. Every compared value is identical. The script is `co2/build_windows/verify_release.py`. It needs the study model (TxtInOut), which is archived on Zenodo with the other study data.

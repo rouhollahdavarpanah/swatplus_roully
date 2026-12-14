@@ -20,6 +20,16 @@
       real, dimension (:), allocatable :: rnd9                  !none          |random number between 0.0 and 1.0
       integer :: rndseed_cond = 748932582   ! random number seed for dtbl conditional
       real, dimension(:), allocatable :: co2y
+      real, dimension(:), allocatable :: co2_daily
+      integer, dimension(:), allocatable :: co2_yr_in
+      integer, dimension(:), allocatable :: co2_mo_in
+      integer, dimension(:), allocatable :: co2_dy_in
+      real, dimension(:), allocatable :: co2_val_in
+      integer, dimension(:), allocatable :: co2_yr_orig
+      integer :: co2_nrec = 0
+      integer :: co2_interp = 1
+      integer :: co2_data_res = 2
+      integer :: co2_use_res = 1
 
       type weather_generator_db      
         real :: lat =  0.0                          !! degrees      |latitude of weather station used to compile data
@@ -256,5 +266,73 @@
       character(len=50), dimension(:), allocatable :: wnd_n
       character(len=50), dimension(:), allocatable :: atmo_n
       character(len=50), dimension(:), allocatable :: petm_n
-          
+
+      contains
+
+      logical function co2_is_leap_year(yr) result(is_leap)
+          implicit none
+          integer, intent(in) :: yr
+          is_leap = .false.
+          if (mod(yr,4) == 0) then
+              if (mod(yr,100) == 0) then
+                  if (mod(yr,400) == 0) is_leap = .true.
+              else
+                  is_leap = .true.
+              end if
+          end if
+      end function co2_is_leap_year
+
+      integer function co2_days_in_year(yr) result(ndays)
+          implicit none
+          integer, intent(in) :: yr
+          if (co2_is_leap_year(yr)) then
+              ndays = 366
+          else
+              ndays = 365
+          end if
+      end function co2_days_in_year
+
+      integer function co2_day_offset(yr_start, yr_target) result(offset)
+          !! leap-aware day-of-series offset for day 1 of yr_target,
+          !! relative to day 1 of yr_start (offset = 1 when yr_target == yr_start)
+          implicit none
+          integer, intent(in) :: yr_start, yr_target
+          integer :: y
+          offset = 1
+          if (yr_target > yr_start) then
+              do y = yr_start, yr_target - 1
+                  offset = offset + co2_days_in_year(y)
+              end do
+          else if (yr_target < yr_start) then
+              do y = yr_target, yr_start - 1
+                  offset = offset - co2_days_in_year(y)
+              end do
+          end if
+      end function co2_day_offset
+
+      function co2_current() result(c)
+          use time_module
+          implicit none
+          real :: c
+          integer :: iday
+          integer :: iyr
+          if (allocated(co2_daily)) then
+              !! use daily array if available - leap-aware index:
+              !! sum actual calendar days for completed years, then
+              !! add current day-of-year
+              iday = 0
+              do iyr = 1, time%yrs - 1
+                  iday = iday + co2_days_in_year(time%yrc_start + iyr - 1)
+              end do
+              iday = iday + time%day
+              iday = max(1, min(iday, size(co2_daily)))
+              c = co2_daily(iday)
+          else if (allocated(co2y)) then
+              !! fall back to annual array
+              c = co2y(time%yrs)
+          else
+              !! last resort default
+              c = 400.
+          end if
+      end function co2_current
       end module climate_module
